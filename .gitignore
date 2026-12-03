@@ -1,4 +1,3 @@
-
 notebooks/figures
 *.sh
 /archive
@@ -51,3 +50,4 @@ __pycache__
 
 # Claude
 .claude
+CLAUDE.md
