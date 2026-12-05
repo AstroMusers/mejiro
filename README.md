@@ -57,25 +57,14 @@ reference redshift retain their previous calculation. `get_image_positions()`
 uses the first source component's redshift. Native point-source rendering
 through `kwargs_ps` still uses the reference plane.
 
-The pinned Chalcedon revision does not yet support distinct source planes.
-Those scenes need a newer Chalcedon checkout with
-`ImageModel(source_redshift_list=...)` and source-redshift-aware ray shooting
-and image solving. Mejiro raises
+The pinned Chalcedon revision supports distinct source planes. Mejiro raises
 an explicit error for a distinct-source-plane Lenstronomy comparison because
 that path has no corresponding source-plane mapping. Ordinary single-source
 Lenstronomy comparisons remain available. Detector simulation is a separate
 step and requires the corresponding telescope and detector dependencies.
-
-The published newer Chalcedon revision declares an older TDpy revision than
-Mejiro, so installing that revision with dependency resolution currently
-conflicts. With the other required dependencies installed, use matching local
-source checkouts for distinct-source-plane scenes:
-
-```bash
-export PYTHONPATH="/path/to/mejiro:/path/to/chalcedon:/path/to/tdpy:$PYTHONPATH"
-```
-
-Replace each `/path/to/...` value with the location of that repository.
+`Exposure(engine='pandeia')` is not implemented. The separate Pandeia adapter
+helpers use Roman's filter-center calibration and preserve zero-count pixels
+as infinite magnitudes, but a full Pandeia exposure has not been validated.
 
 Run the self-contained example from the Mejiro repository:
 

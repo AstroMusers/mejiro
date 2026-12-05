@@ -1,5 +1,6 @@
 import numpy as np
 from scipy.optimize import curve_fit
+from tdpy.statistics import normalize_by_sum
 
 
 def chi_square(a, b):
@@ -61,6 +62,4 @@ def normalize(array):
     numpy.ndarray
         Normalized array where the sum of all elements is 1.
     """
-    sum = np.sum(array)
-    assert sum != 0, 'Sum of elements is zero'
-    return array / sum
+    return normalize_by_sum(array, require_nonzero=True)

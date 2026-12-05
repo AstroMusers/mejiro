@@ -46,6 +46,13 @@ def test_get_psf_fwhm():
     assert roman.get_psf_fwhm('F062') == Quantity(0.058, 'arcsec')
     assert roman.psf_fwhm is not None
 
+def test_get_filter_center_uses_calibration_table():
+    roman = Roman()
+    assert roman.get_filter_center('F106') == Quantity(1.06, 'um')
+    assert roman.get_filter_center('F158') == Quantity(1.577, 'um')
+    with pytest.raises(ValueError, match='exactly one filter center'):
+        roman.get_filter_center('invalid')
+
 def test_validate_instrument_params():
     roman = Roman()
 

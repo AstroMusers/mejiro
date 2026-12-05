@@ -31,8 +31,7 @@ def get_v(array_list):
     """
     max_list = []
     for array in array_list:
-        abs_min, abs_max = abs(np.min(array)), abs(np.max(array))
-        max_list.append(np.max([abs_min, abs_max]))
+        max_list.append(util.absolute_extremum(array))
     return np.max(max_list)
 
 
@@ -322,8 +321,7 @@ def residual(array1, array2, title='', normalization=1):
     None
     """
     residual = (array1 - array2) / normalization
-    abs_min, abs_max = abs(np.min(residual)), abs(np.max(residual))
-    limit = np.max([abs_min, abs_max])
+    limit = util.absolute_extremum(residual)
     linear_width = np.abs(np.mean(residual) + (3 * np.std(residual)))
 
     fig, ax = plt.subplots()

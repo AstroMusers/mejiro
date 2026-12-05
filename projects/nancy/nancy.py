@@ -23,8 +23,11 @@ from astropy.coordinates import SkyCoord
 import astropy.units as u
 from speclite import filters
 import pickle
+from scipy.constants import c, h
 from scipy.integrate import trapezoid
 from scipy.stats import poisson
+
+from tdpy.astro import rounded_arcseconds_per_radian
 
 from mejiro.style import set_aas_style
 from mejiro.utils import util
@@ -133,7 +136,7 @@ def convert_to_cps(wavelength_microns, flux_mjy_per_sr, verbose=False):
   filter_response = roman_filters[4]
 
   # Step 1: Convert pixel scale to solid angle (sr/pixel)
-  arcsec_per_radian = 206265.0
+  arcsec_per_radian = rounded_arcseconds_per_radian()  # [arcsec / rad]
   pixel_solid_angle_sr = (pixel_scale_arcsec / arcsec_per_radian)**2
 
   if verbose: 
@@ -156,7 +159,7 @@ def convert_to_cps(wavelength_microns, flux_mjy_per_sr, verbose=False):
   #   1 Jy = 1e-23 erg/s/cm²/Hz
   #   1 MJy = 1e6 Jy = 1e-17 erg/s/cm²/Hz
   #   f_λ = f_ν × c/λ² where c is in Å/s
-  c_angstrom_per_s = 2.99792458e18  # speed of light in Å/s
+  c_angstrom_per_s = c * 1e10  # [Å/s]
 
   # F_ν in erg/s/cm²/Hz per pixel
   flux_nu_erg = flux_mjy_per_pixel * 1e-17  # erg/s/cm²/Hz
@@ -173,11 +176,10 @@ def convert_to_cps(wavelength_microns, flux_mjy_per_sr, verbose=False):
 
   # Step 5: Convert energy flux to photon flux
   # Photon energy E = hc/λ, so photon flux = energy flux / E = (f_λ × λ)/(hc)
-  h = 6.62607015e-27  # Planck constant in erg·s
-  c_cm_per_s = 2.99792458e10  # cm/s
+  planck_erg_s = h * 1e7  # [erg s]
 
   # Photon flux in photons/s/cm²/Å
-  photon_flux = (flux_lambda_erg * wavelength_angstrom) / (h * c_angstrom_per_s)
+  photon_flux = (flux_lambda_erg * wavelength_angstrom) / (planck_erg_s * c_angstrom_per_s)
 
   if verbose: print(f"  Photon flux: {photon_flux[10]:.4e} photons/s/cm²/Å")
 

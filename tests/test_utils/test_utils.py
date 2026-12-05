@@ -4,6 +4,150 @@ import pytest
 from mejiro.utils import util
 
 
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('explicit_mask', [False, True])
+def test_supersampling_comparison_reuses_peak_normalized_error(dtype, explicit_mask, monkeypatch):
+    from pathlib import Path
+    import runpy
+    from unittest.mock import Mock
+    from tdpy.statistics import maximum_absolute_over_peak
+
+    source = Path(__file__).parents[2] / 'projects' / 'roman_data_challenge' / 'supersampling_convergence.py'
+    print(f'Reading from {source}...')
+    example = runpy.run_path(str(source))
+    compare = example['compare']
+    reference = np.array([[1., 2.], [4., 8.]], dtype=dtype)
+    candidate = np.array([[1.1, 1.8], [4.3, 7.5]], dtype=dtype)
+    original_reference, original_candidate = reference.copy(), candidate.copy()
+    mask = np.array([[True, False], [True, True]]) if explicit_mask else None
+    used_mask = mask if explicit_mask else reference > example['FLOOR_FRACTION'] * reference.max()
+    diff = candidate - reference
+    expected = {
+        'median_frac_err': float(np.median(np.abs(diff[used_mask]) / reference[used_mask])),
+        'max_over_peak': float(np.abs(diff).max() / reference.max()),
+        'peak_ratio': float(candidate.max() / reference.max()),
+        'flux_ratio': float(candidate.sum() / reference.sum()),
+    }
+    shared = Mock(wraps=maximum_absolute_over_peak)
+    monkeypatch.setitem(compare.__globals__, 'maximum_absolute_over_peak', shared)
+    assert compare(candidate, reference, mask=mask) == expected
+    shared.assert_called_once()
+    np.testing.assert_array_equal(shared.call_args.args[0], diff)
+    assert shared.call_args.args[1] == reference.max()
+    np.testing.assert_array_equal(reference, original_reference)
+    np.testing.assert_array_equal(candidate, original_candidate)
+
+
+@pytest.mark.parametrize('path_kind', ['string', 'path'])
+def test_pickle_wrapper_reuses_shared_writer_and_retains_bytes(tmp_path, monkeypatch, capsys, path_kind):
+    import pickle
+    from unittest.mock import Mock
+    from tdpy.serialization import write_pickle
+
+    output = tmp_path / 'fixture.pkl'
+    output.write_bytes(b'old')
+    path = str(output) if path_kind == 'string' else output
+    value = {'values': [1, 2, 3], 'bytes': b'\x00\xff'}
+    monkeypatch.setenv('TDPY_VERBOSITY', '1')
+    assert util.write_pickle is write_pickle
+    shared = Mock(wraps=write_pickle)
+    monkeypatch.setattr(util, 'write_pickle', shared)
+
+    assert util.pickle(path=path, thing=value) is None
+
+    shared.assert_called_once_with(path, value)
+    assert capsys.readouterr().out == f'Writing to {path}...\n'
+    assert output.read_bytes() == pickle.dumps(value)
+    assert util.unpickle(path) == value
+
+
+@pytest.mark.parametrize('center', [None, (1.2, 3.4)])
+def test_central_circle_uses_shared_aperture_mask(center, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from tdpy.grids import circular_aperture_mask
+
+    assert util.circular_aperture_mask is circular_aperture_mask
+    shared = Mock(wraps=circular_aperture_mask)
+    monkeypatch.setattr(util, 'circular_aperture_mask', shared)
+    image = np.arange(35.).reshape(5, 7)
+    original = image.copy()
+    result = util.mask_central_circle(image, 0.4, SimpleNamespace(value=0.2), center=center, fill_value=-1.)
+    center_y, center_x = (2, 3) if center is None else center
+    row, column = np.ogrid[:5, :7]
+    expected_mask = (column - center_x) ** 2 + (row - center_y) ** 2 <= (0.4 / 0.2) ** 2
+    np.testing.assert_array_equal(result, np.where(expected_mask, -1., image))
+    np.testing.assert_array_equal(image, original)
+    shared.assert_called_once_with(image.shape, (center_x, center_y), 0.4 / 0.2)
+
+
+@pytest.mark.parametrize('values', [
+    np.array([-3.0, 1.0], dtype=np.float32),
+    np.array([3, -1], dtype=np.int64),
+    np.array([np.nan, 2.0]),
+    np.array([-np.inf, 2.0]),
+    np.array([-0.0, 0.0]),
+])
+def test_absolute_extremum_preserves_original_calculation(values):
+    expected = np.max([abs(np.min(values)), abs(np.max(values))])
+    actual = util.absolute_extremum(values)
+    np.testing.assert_equal(actual, expected)
+    assert type(actual) is type(expected)
+
+
+def test_absolute_extremum_preserves_empty_input_error():
+    with pytest.raises(ValueError):
+        util.absolute_extremum(np.array([]))
+
+
+def test_diagnostic_plots_share_absolute_extremum(monkeypatch):
+    import ast
+    import matplotlib.pyplot as plt
+    from matplotlib import colors
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    script = Path(__file__).resolve().parents[2] / 'mejiro/plots/diagnostic_plot.py'
+    print(f'Reading from {script}...')
+    tree = ast.parse(script.read_text())
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in {'get_v', 'residual'}]
+    namespace = {'util': util, 'np': np, 'plt': plt, 'colors': colors}
+    exec(compile(ast.Module(body=functions, type_ignores=[]), str(script), 'exec'), namespace)
+
+    shared = Mock(wraps=util.absolute_extremum)
+    monkeypatch.setattr(util, 'absolute_extremum', shared)
+    monkeypatch.setattr(plt, 'show', lambda: None)
+    first = np.array([[-5.0, 1.0], [2.0, 3.0]])
+    second = np.array([[0.0, 9.0], [1.0, -2.0]])
+
+    assert namespace['get_v']([first, second]) == 9.0
+    namespace['residual'](first, second, normalization=2)
+    image = plt.gcf().axes[0].images[0]
+    expected_limit = np.max([abs(np.min((first - second) / 2)), abs(np.max((first - second) / 2))])
+    assert (image.norm.vmin, image.norm.vmax) == (-expected_limit, expected_limit)
+    assert shared.call_count == 3
+    plt.close(plt.gcf())
+
+
+def test_hwo_plot_limit_wrapper_delegates_to_shared_helper(monkeypatch):
+    import ast
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    script = Path(__file__).resolve().parents[2] / 'projects/hwo/pipeline/hwo_subhalo_detection_compare.py'
+    print(f'Reading from {script}...')
+    tree = ast.parse(script.read_text())
+    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'get_limit')
+    namespace = {'util': util}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), str(script), 'exec'), namespace)
+    shared = Mock(wraps=util.absolute_extremum)
+    monkeypatch.setattr(util, 'absolute_extremum', shared)
+    values = np.array([-4.0, 1.0])
+
+    assert namespace['get_limit'](values) == 4.0
+    shared.assert_called_once_with(values)
+
+
 @pytest.mark.parametrize('typeplotback', ['white', 'dark', 'black', 'norm'])
 def test_aas_style_renders_requested_theme(typeplotback, tmp_path):
     import matplotlib.pyplot as plt
@@ -173,6 +317,30 @@ def test_validate_rendered_image_preserves_input_dtype():
     assert result.dtype == image.dtype
 
 
+@pytest.mark.parametrize("helper", [util.validate_rendered_image, util.smooth_negative_pixels,
+                                    util.smooth_nan_pixels, util.smooth_pixels])
+def test_rendered_image_helpers_reject_masked_pixels_without_modifying_input(helper):
+    image = np.ma.array([[0.0, 7.0], [2.0, 3.0]], mask=[[False, True], [False, False]])
+    original = image.copy()
+
+    with pytest.raises(ValueError, match="masked pixels; no pixels were replaced"):
+        helper(image)
+
+    np.testing.assert_array_equal(image.data, original.data)
+    np.testing.assert_array_equal(image.mask, original.mask)
+
+
+def test_validate_rendered_image_accepts_fully_unmasked_container():
+    image = np.ma.array([[0.0, 1.0], [2.0, 3.0]], mask=False, dtype=np.float32)
+    original = image.copy()
+
+    result = util.validate_rendered_image(image)
+
+    np.testing.assert_array_equal(result, original.data)
+    np.testing.assert_array_equal(image.mask, original.mask)
+    assert result.dtype == image.dtype
+
+
 @pytest.mark.parametrize("bad_value", [-1.0, np.nan, np.inf])
 def test_validate_rendered_image_rejects_invalid_pixels(bad_value):
     image = np.array([[0.0, bad_value], [2.0, 3.0]])
@@ -212,6 +380,131 @@ def test_create_centered_box():
                          [False, True, True, True, False],
                          [False, False, False, False, False]])
     assert np.array_equal(result, expected), f"Expected {expected}, but got {result}"
+
+
+@pytest.mark.parametrize('script_name', ['hwo_subhalo_detection_compare.py', 'subhalo_detection_compare.py'])
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+def test_hwo_pipeline_distances_reuse_pairwise_quadrature(script_name, dtype):
+    import ast
+    from pathlib import Path
+    from unittest.mock import Mock
+    from tdpy.numerics import quadrature_pair
+
+    source = Path(__file__).resolve().parents[2] / 'projects/hwo/pipeline' / script_name
+    print(f'Reading from {source}...')
+    tree = ast.parse(source.read_text(), filename=str(source))
+    imports = [node for node in tree.body if isinstance(node, ast.ImportFrom)
+               and node.module == 'tdpy.numerics' and any(alias.name == 'quadrature_pair' for alias in node.names)]
+    assert len(imports) == 1
+    imported = {}
+    exec(compile(ast.Module(body=imports, type_ignores=[]), str(source), 'exec'), imported)
+    assert imported['quadrature_pair'] is quadrature_pair
+    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'process_lens')
+    assignments = [node for node in ast.walk(function) if isinstance(node, ast.Assign)
+                   and any(isinstance(target, ast.Name) and target.id in {'image_distance', 'mask'}
+                           for target in node.targets)
+                   and any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                           and call.func.id == 'quadrature_pair' for call in ast.walk(node.value))]
+    assert len(assignments) == (1 if script_name.startswith('hwo_') else 2)
+    image_x = np.array([0., 1., -2.], dtype=dtype)
+    image_y = np.array([0., -1., 3.], dtype=dtype)
+    yy, xx = np.indices((4, 5))
+    shared = Mock(wraps=quadrature_pair)
+    namespace = {'quadrature_pair': shared, 'image_x': image_x, 'image_y': image_y,
+                 'xx': xx, 'yy': yy, 'coords_x': 2., 'coords_y': 1., 'radius_pix': np.sqrt(2.)}
+    for assignment in assignments:
+        exec(compile(ast.Module(body=[assignment], type_ignores=[]), str(source), 'exec'), namespace)
+    np.testing.assert_array_equal(namespace['image_distance'], np.sqrt(image_x**2 + image_y**2))
+    if script_name == 'subhalo_detection_compare.py':
+        np.testing.assert_array_equal(namespace['mask'], np.sqrt((xx - 2.)**2 + (yy - 1.)**2) > np.sqrt(2.))
+    assert shared.call_count == len(assignments)
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('pad', [0, 1, 100])
+def test_adaptive_grid_reuses_quadrature_without_changing_mask(dtype, pad, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import mejiro.synthetic_image as module
+    from tdpy.numerics import quadrature_pair
+
+    positions = (np.array([3., 5.], dtype=dtype), np.array([3., 4.], dtype=dtype))
+    original = tuple(values.copy() for values in positions)
+    image = module.SyntheticImage.__new__(module.SyntheticImage)
+    image.num_pix = 7
+    image.pixel_scale = 0.1
+    image.strong_lens = SimpleNamespace(kwargs_lens=[{'center_x': 0.03, 'center_y': -0.04}])
+    image.get_image_positions = lambda: positions
+    radii = [np.sqrt((image_x - image.num_pix // 2)**2 + (image_y - image.num_pix // 2)**2)
+             for image_x, image_y in zip(*positions)]
+    coordinates = np.linspace(-image.num_pix // 2, image.num_pix // 2, image.num_pix)
+    grid_x, grid_y = np.meshgrid(coordinates, coordinates)
+    distance = np.sqrt((grid_x - 0.03 / image.pixel_scale)**2 + (grid_y + 0.04 / image.pixel_scale)**2)
+    expected = ((distance >= max(0, np.min(radii) - pad))
+                & (distance <= min(image.num_pix // 2, np.max(radii) + pad)))
+    assert module.quadrature_pair is quadrature_pair
+    shared = Mock(wraps=quadrature_pair)
+    monkeypatch.setattr(module, 'quadrature_pair', shared)
+    actual = image.build_adaptive_grid(pad)
+    np.testing.assert_array_equal(actual, expected)
+    assert shared.call_count == len(radii) + 1
+    for values, snapshot in zip(positions, original):
+        np.testing.assert_array_equal(values, snapshot)
+
+
+@pytest.mark.parametrize(('shape', 'center', 'inner', 'outer'), [
+    ((7, 9), (4, 3), 0., 3.),
+    ((7, 9), (2.5, 1.25), 1., 4.),
+    ((7, 7), (3, 3), np.nextafter(np.sqrt(2.), 0.), np.sqrt(2.)),
+    ((4, 6), (-1, 8), 0., 5.),
+    ((0, 3), (0, 0), 0., 1.),
+    ((3, 4), (1, 1), 2., 1.),
+])
+def test_annular_mask_reuses_pairwise_quadrature(shape, center, inner, outer, monkeypatch):
+    from unittest.mock import Mock
+    from mejiro.analysis import regions
+    from tdpy.numerics import quadrature_pair
+
+    rows, columns = np.ogrid[:shape[0], :shape[1]]
+    distance = np.sqrt((columns - center[0])**2 + (rows - center[1])**2)
+    expected = (inner <= distance) & (distance <= outer)
+    assert regions.quadrature_pair is quadrature_pair
+    shared = Mock(wraps=quadrature_pair)
+    monkeypatch.setattr(regions, 'quadrature_pair', shared)
+    actual = regions.annular_mask(*shape, center, inner, outer)
+    np.testing.assert_array_equal(actual, expected)
+    assert actual.dtype == expected.dtype
+    shared.assert_called_once()
+    np.testing.assert_array_equal(shared.call_args.args[0], columns - center[0])
+    np.testing.assert_array_equal(shared.call_args.args[1], rows - center[1])
+
+
+@pytest.mark.parametrize(('size', 'radius'), [
+    (7, .1), (7, 1.), (7, np.nextafter(np.sqrt(2.), 0.)),
+    (7, np.sqrt(2.)), (7, 3.), (7, np.nan), (47, 10),
+])
+def test_create_centered_circle_reuses_annulus_with_original_boundaries(size, radius, monkeypatch):
+    from unittest.mock import Mock
+    from mejiro.analysis.regions import annular_mask
+
+    center = size // 2
+    expected = np.array([[np.sqrt((row - center)**2 + (column - center)**2) <= radius
+                          for column in range(size)] for row in range(size)], dtype=bool)
+    assert util.annular_mask is annular_mask
+    shared = Mock(wraps=annular_mask)
+    monkeypatch.setattr(util, 'annular_mask', shared)
+    actual = util.create_centered_circle(size, radius)
+    np.testing.assert_array_equal(actual, expected)
+    assert actual.dtype == np.dtype(bool)
+    shared.assert_called_once_with(size, size, (center, center), 0, radius)
+
+
+@pytest.mark.parametrize(('size', 'radius', 'message'), [
+    (4, 1., 'odd number'), (5, 0., 'positive'), (5, -1., 'positive'), (5, 3., 'less than or equal'),
+])
+def test_create_centered_circle_preserves_validation(size, radius, message):
+    with pytest.raises(ValueError, match=message):
+        util.create_centered_circle(size, radius)
 
 
 def test_get_gaussian_kernel():

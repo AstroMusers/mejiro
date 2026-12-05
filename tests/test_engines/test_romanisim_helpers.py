@@ -20,6 +20,38 @@ ROMANISIM_NOTEBOOKS = (
 )
 
 
+def test_roman_configuration_reuses_flux_threshold_function():
+    notebook_path = MEJIRO_ROOT / 'projects' / 'supernovae' / 'roman_configuration_test.ipynb'
+    print(f'Reading from {notebook_path}...')
+    notebook = json.loads(notebook_path.read_text())
+    definitions = []
+    for cell in notebook['cells']:
+        source = ''.join(cell.get('source', []))
+        if cell['cell_type'] == 'code' and 'def flux_above_background_and_n_pixels' in source:
+            tree = ast.parse(source)
+            definitions.extend(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                               and node.name == 'flux_above_background_and_n_pixels')
+    assert len(definitions) == 1
+    namespace = {'np': np}
+    exec(compile(ast.Module(body=definitions, type_ignores=[]), str(notebook_path), 'exec'), namespace)
+    function = namespace['flux_above_background_and_n_pixels']
+    for dtype in (np.float32, np.float64):
+        for empty in (False, True):
+            image = np.array([[-1., 0., 1., 2., np.nan]], dtype=dtype)
+            if empty:
+                image = image[:, :0]
+            original = image.copy()
+            for deviation in (None, 0., -1., .5):
+                excess = image - 0.25
+                mask = excess > (3. * deviation if deviation is not None and deviation > 0 else 0)
+                expected = np.sum(excess[mask]), np.sum(mask)
+                actual = function(image, 0.25, deviation, n_sigma=3.)
+                for value, reference in zip(actual, expected, strict=True):
+                    np.testing.assert_equal(value, reference)
+                    assert type(value) is type(reference)
+            np.testing.assert_equal(image, original)
+
+
 def test_romanisim_simulators_preserve_inputs_and_restore_crds_reference_data(monkeypatch):
     print(f"Reading from {ENGINE_PATH}...")
     tree = ast.parse(ENGINE_PATH.read_text(encoding="utf-8"), filename=str(ENGINE_PATH))

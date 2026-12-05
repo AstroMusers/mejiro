@@ -3,6 +3,8 @@ import numpy as np
 from chalcedon.imaging import data_util
 from pandeia.engine.calc_utils import build_default_calc, build_default_source
 from pandeia.engine.perform_calculation import perform_calculation
+from tdpy.numerics import has_masked_or_complex_values
+from tdpy.statistics import normalize_by_sum
 from tdpy.verbosity import tqdm
 
 from mejiro.engines.engine import Engine
@@ -94,10 +96,15 @@ class PandeiaEngine(Engine):
         calc['background_level'] = engine_params['background_level']
 
         # convert array from amp to counts/sec
-        cps_array = PandeiaEngine._get_cps_array(strong_lens, image, num_samples, band, background=None)
+        if num_samples:
+            cps_array = PandeiaEngine._get_cps_array(strong_lens, image, num_samples, band, background=None)
+        else:
+            cps_array = image
 
         # convert array from counts/sec to astronomical magnitude
-        mag_array = PandeiaEngine._convert_cps_to_magnitude(cps_array, band, synthetic_image.magnitude_zero_point)
+        mag_array = PandeiaEngine._convert_cps_to_magnitude(
+            cps_array, band, synthetic_image.magnitude_zeropoint,
+            detector=synthetic_image.instrument_params['detector'])
 
         # add point sources to Pandeia input
         norm_wave = PandeiaEngine._get_norm_wave(band)
@@ -119,19 +126,19 @@ class PandeiaEngine(Engine):
         i = 0
 
         # loop over non-zero pixels, i.e. ignore pixels with no phonions
-        for x, y in tqdm(np.argwhere(mag_array != np.inf), disable=not show_progress_bar):
+        for row, column in tqdm(np.argwhere(mag_array != np.inf), disable=not show_progress_bar):
             if i != 0:
                 calc['scene'].append(build_default_source(geometry='point', telescope='roman'))
 
             # set brightness
-            calc['scene'][i]['spectrum']['normalization']['norm_flux'] = mag_array[x][y]
+            calc['scene'][i]['spectrum']['normalization']['norm_flux'] = mag_array[row, column]
             calc['scene'][i]['spectrum']['normalization']['norm_fluxunit'] = 'abmag'
             calc['scene'][i]['spectrum']['normalization']['norm_wave'] = norm_wave
             calc['scene'][i]['spectrum']['normalization']['norm_waveunit'] = 'microns'
             calc['scene'][i]['spectrum']['normalization']['type'] = 'at_lambda'
 
             # calculate position. NB this returns the center of the pixel
-            ra, dec = synthetic_image.pixel_grid.map_pix2coord(x=x, y=y)
+            ra, dec = synthetic_image.pixel_grid.map_pix2coord(x=column, y=row)
 
             # set position
             calc['scene'][i]['position']['x_offset'] = dec
@@ -158,6 +165,8 @@ class PandeiaEngine(Engine):
 
         for row_number, row in tqdm(enumerate(mag_array), total=side, disable=not show_progress_bar):
             for item_number, item in enumerate(row):
+                if item == np.inf:
+                    continue
                 if i != 0:
                     calc['scene'].append(build_default_source(geometry='point', telescope='roman'))
 
@@ -182,6 +191,8 @@ class PandeiaEngine(Engine):
 
                 i += 1
 
+        if i == 0:
+            raise ValueError('Grid requires at least one positive-count pixel')
         logger.info(f'Point source conversion complete: placed {i} point sources')
 
         return calc, i
@@ -190,13 +201,7 @@ class PandeiaEngine(Engine):
     @staticmethod
     def _get_cps_array(lens, array, num_samples, band, background):
         # normalize the image to convert it into a PDF
-        sum = np.sum(array)
-        normalized_array = array / sum
-
-        # TODO why does this need to be here?
-        # AttributeError: 'SampleStrongLens' object has no attribute 'lens_light_model_class'
-        # so hasn't been defined yet...
-        lens._set_classes()
+        normalized_array = normalize_by_sum(array)
 
         # # if including sky background, account for it; NB it must be in units of counts/sec/pixel
         # bkg_cps = 0
@@ -222,29 +227,26 @@ class PandeiaEngine(Engine):
 
 
     @staticmethod
-    def _convert_cps_to_magnitude(array, band, zp):
+    def _convert_cps_to_magnitude(array, band, zp, *, detector=1):
         if zp is None:
-            lenstronomy_roman_config = Roman(band=band.upper(), psf_type='PIXEL',
-                                            survey_mode='wide_area').kwargs_single_band()  # band e.g. 'F106'
-            magnitude_zero_point = lenstronomy_roman_config.get('magnitude_zero_point')
+            zeropoints = Roman().get_zeropoint_magnitude(band.upper(), detector=detector)
+            if np.size(zeropoints) != 1:
+                raise ValueError('Roman band must have exactly one detector zeropoint')
+            magnitude_zero_point = float(np.asarray(zeropoints).item())
         else:
             magnitude_zero_point = zp
-
-        i = 0
-        mag_array = np.zeros(array.shape)
-
-        for row_number, row in enumerate(array):
-            for item_number, item in enumerate(row):
-                mag_array[row_number][item_number] = data_util.cps2magnitude(item, magnitude_zero_point)
-                i += 1
-
+        if has_masked_or_complex_values(array):
+            raise ValueError('count rates must be unmasked real values')
+        values = np.asarray(array, dtype=float)
+        if values.ndim != 2 or not np.isfinite(values).all() or np.any(values < 0.):
+            raise ValueError('count rates must be a finite nonnegative 2D array')
+        mag_array = np.full(values.shape, np.inf)
+        positive = values > 0.
+        if np.any(positive):
+            mag_array[positive] = data_util.cps2magnitude(values[positive], magnitude_zero_point)
         return mag_array
 
 
     @staticmethod
     def _get_norm_wave(band):
-        band = band.upper()
-        roman_params = PandeiaEngine._get_roman_params()
-        filter_center_dict = roman_params.get_filter_centers()
-
-        return filter_center_dict[band]
+        return float(Roman().get_filter_center(band.upper()).to_value('um'))

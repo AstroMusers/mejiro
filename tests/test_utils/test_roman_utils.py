@@ -10,12 +10,19 @@ from mejiro.utils import roman_util
 
 @pytest.mark.parametrize('verbose', [False, True])
 def test_nancy_bandpass_integration_without_numpy_trapz(monkeypatch, verbose):
+    from unittest.mock import Mock
+    from tdpy.astro import rounded_arcseconds_per_radian
+
     path = Path(__file__).resolve().parents[2] / 'projects' / 'nancy' / 'nancy.py'
     print(f'Reading from {path}...')
     tree = ast.parse(path.read_text())
     nodes = [node for node in tree.body if (
-        isinstance(node, ast.ImportFrom) and node.module == 'scipy.integrate'
-    ) or (isinstance(node, ast.FunctionDef) and node.name == 'convert_to_cps')]
+        isinstance(node, ast.ImportFrom) and node.module in ('scipy.constants', 'scipy.integrate')
+    ) or (isinstance(node, ast.FunctionDef) and node.name == 'convert_to_cps')
+        or (isinstance(node, ast.ImportFrom) and any(
+            isinstance(item, ast.ImportFrom) and item.module == 'tdpy.astro'
+            and any(alias.name == 'rounded_arcseconds_per_radian' for alias in item.names)
+            for item in [node]))]
     wavelengths = np.geomspace(0.4, 2.0, 20)  # [micron]
     brightness = np.linspace(1.0, 3.0, wavelengths.size)  # [MJy/sr]
     response = SimpleNamespace(
@@ -25,6 +32,9 @@ def test_nancy_bandpass_integration_without_numpy_trapz(monkeypatch, verbose):
     roman = SimpleNamespace(load_speclite_filters=lambda: [None] * 4 + [response])
     namespace = {'np': np, 'Roman': roman}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), 'exec'), namespace)
+    assert namespace['rounded_arcseconds_per_radian'] is rounded_arcseconds_per_radian
+    shared = Mock(wraps=rounded_arcseconds_per_radian)
+    namespace['rounded_arcseconds_per_radian'] = shared
     wavelength_angstrom = wavelengths * 1e4  # [Angstrom]
     flux_nu = brightness * (0.11 / 206265.0)**2 * 1e-17  # [erg/s/cm^2/Hz/pixel]
     flux_lambda = flux_nu * 2.99792458e18 / wavelength_angstrom**2  # [erg/s/cm^2/Angstrom/pixel]
@@ -36,6 +46,33 @@ def test_nancy_bandpass_integration_without_numpy_trapz(monkeypatch, verbose):
     actual = namespace['convert_to_cps'](wavelengths, brightness, verbose=verbose)
 
     assert actual == pytest.approx(expected, rel=1e-14)
+    shared.assert_called_once_with()
+
+
+def test_nancy_rounded_angle_uses_tdpy():
+    import subprocess
+    import sys
+
+    path = Path(__file__).resolve().parents[2] / 'projects' / 'nancy' / 'nancy.py'
+    code = '''
+import ast, sys
+from pathlib import Path
+import tdpy.astro
+assert callable(tdpy.astro.rounded_arcseconds_per_radian)
+source = Path(sys.argv[1])
+print(f'Reading from {source}...')
+tree = ast.parse(source.read_text())
+imports = [node for node in tree.body if isinstance(node, ast.ImportFrom)
+           and any(isinstance(item, ast.ImportFrom) and item.module == 'tdpy.astro'
+                   and any(alias.name == 'rounded_arcseconds_per_radian' for alias in item.names)
+                   for item in [node])]
+namespace = {}
+exec(compile(ast.Module(body=imports, type_ignores=[]), str(source), 'exec'), namespace)
+assert namespace['rounded_arcseconds_per_radian']() == 206265.0
+assert type(namespace['rounded_arcseconds_per_radian']()) is float
+'''
+    result = subprocess.run([sys.executable, '-c', code, str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_divide_up_sca():

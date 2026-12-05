@@ -11,6 +11,7 @@ from pyHalo.Halos.lens_cosmo import LensCosmo
 from pyHalo.concentration_models import preset_concentration_models
 from scipy.stats import chi2
 from tqdm import tqdm
+from tdpy.numerics import quadrature_pair
 
 from mejiro.analysis import snr_calculation, stats
 from mejiro.synthetic_image import SyntheticImage
@@ -21,8 +22,7 @@ from mejiro.instruments.hwo import HWO
 
 
 def get_limit(array):
-    abs_min, abs_max = abs(np.min(array)), abs(np.max(array))
-    return np.max([abs_min, abs_max])
+    return util.absolute_extremum(array)
 
 
 def process_lens(params):
@@ -61,7 +61,7 @@ def process_lens(params):
     
     # calculate image position and set subhalo position
     image_x, image_y = synth_no_subhalo.get_image_positions(pixel=False)
-    image_distance = np.sqrt(image_x ** 2 + image_y ** 2)
+    image_distance = quadrature_pair(image_x, image_y)
     # more_distant_image_index = np.argmax(image_distance)
     image_index = rng.integers(0, len(image_distance))
     halo_x = image_x[image_index] + rng.uniform(-0.1, 0.1)

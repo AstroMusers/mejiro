@@ -1,6 +1,8 @@
 import numpy as np
 
-_EINSTEIN_MASS_NORMALIZATION = 10 ** 11.09
+from chalcedon import einstein_mass_normalization
+
+_EINSTEIN_MASS_NORMALIZATION = einstein_mass_normalization()  # [M_sun]
 
 
 def stellar_to_main_halo_mass(stellar_mass, z, sample=True):

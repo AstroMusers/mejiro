@@ -300,10 +300,11 @@ class Exposure:
 
     @staticmethod
     def crop_edge_effects(image, pad):
-        num_pix = image.shape[0]
-        assert num_pix % 2 != 0, 'Image has even number of pixels'
-        output_num_pix = num_pix - 2 * pad
-        return util.center_crop_image(image, (output_num_pix, output_num_pix))
+        """Trim ``pad`` pixels from each detector edge, for either array parity."""
+        if (image.ndim != 2 or isinstance(pad, (bool, np.bool_))
+                or not isinstance(pad, (int, np.integer)) or pad < 0 or min(image.shape) <= 2 * pad):
+            raise ValueError('Require a two-dimensional detector image and a nonnegative pad leaving interior pixels')
+        return image[pad:image.shape[0] - pad, pad:image.shape[1] - pad]
 
 
 class LightweightExposure:

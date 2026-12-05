@@ -10,10 +10,19 @@ import warnings
 import yaml
 from collections import ChainMap
 from glob import glob
+from mejiro.analysis.regions import annular_mask
+from tdpy.grids import circular_aperture_mask
 from tdpy.numerics import gaussian_sigma_from_fwhm
+from tdpy.serialization import write_pickle
 
 import logging
 logger = logging.getLogger(__name__)
+
+
+def absolute_extremum(array):
+    """Return the larger absolute value of an array's minimum and maximum."""
+    abs_min, abs_max = abs(np.min(array)), abs(np.max(array))
+    return np.max([abs_min, abs_max])
 
 
 def smooth_negative_pixels(image, kernel_size=3):
@@ -36,7 +45,9 @@ def smooth_pixels(image, kernel_size=3):
 
 
 def validate_rendered_image(image, *, label="rendered image"):
-    """Return a 2D finite, nonnegative image unchanged or reject it explicitly."""
+    """Validate a 2D unmasked, finite, nonnegative image without replacing pixels."""
+    if np.ma.is_masked(image):
+        raise ValueError(f"{label} contains masked pixels; no pixels were replaced")
     values = np.asarray(image)
     if values.ndim != 2:
         raise ValueError(f"{label} must be a two-dimensional image, got shape {values.shape}")
@@ -286,20 +297,8 @@ def create_centered_circle(N, radius):
     if radius > N // 2:
         raise ValueError(f"Radius ({radius:.2f})must be less than or equal to N//2 ({N // 2:.2f})")
 
-    # Create an NxN array of False
-    array = np.full((N, N), False, dtype=bool)
-
-    # Find the center of the array
     center = (N // 2, N // 2)
-
-    # Set the circular region to True
-    for i in range(N):
-        for j in range(N):
-            # Calculate the distance from the center
-            if np.sqrt((i - center[0]) ** 2 + (j - center[1]) ** 2) <= radius:
-                array[i, j] = True
-
-    return array
+    return annular_mask(N, N, center, 0, radius)
 
 
 def all_arrays_equal(iterator):
@@ -891,8 +890,7 @@ def pickle(path, thing):
     --------
     >>> pickle('/path/to/file.pkl', {'key': 'value'})
     """
-    with open(path, "wb") as results_file:
-        _pickle.dump(thing, results_file)
+    write_pickle(path, thing)
 
 
 def unpickle(path):
@@ -1223,30 +1221,6 @@ def return_yaml(path):
     with open(filepath, 'r', encoding='utf-8') as file:
         data = yaml.safe_load(file)
     return data
-
-
-def circular_aperture_mask(shape, center_xy, radius):
-    """
-    Boolean mask for a circular aperture of `radius` pixels at `center_xy`.
-
-    Parameters
-    ----------
-    shape : tuple of int
-        Shape of the image (ny, nx).
-    center_xy : tuple of float
-        (x, y) center coordinates in pixels.
-    radius : float
-        Radius of the circular aperture in pixels.
-
-    Returns
-    -------
-    numpy.ndarray
-        Boolean 2D mask array of shape `shape`.
-    """
-    ny, nx = shape
-    yy, xx = np.ogrid[:ny, :nx]
-    cx, cy = center_xy
-    return (xx - cx) ** 2 + (yy - cy) ** 2 <= radius ** 2
 
 
 def mask_central_circle(image, radius_arcsec, pixel_scale, center=None, fill_value=np.nan):

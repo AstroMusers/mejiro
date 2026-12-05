@@ -7,6 +7,7 @@ import warnings
 from copy import deepcopy
 from inspect import Parameter, signature
 from mejiro.lensing import get_backend, validate_backend
+from tdpy.numerics import quadrature_pair
 
 logger = logging.getLogger(__name__)
 
@@ -438,6 +439,7 @@ class SyntheticImage:
             The total flux of the synthetic image in maggies.
         """
         from tdpy.exoplanet import relative_flux_from_delta_magnitude
+        from tdpy.astro import magnitude_from_flux_at_zeropoint
 
         if self.magnitude_zeropoint is None:
             raise ValueError(
@@ -446,7 +448,7 @@ class SyntheticImage:
                 "at construction time)."
             )
         zeropoint = np.asarray(getattr(self.magnitude_zeropoint, 'value', self.magnitude_zeropoint)).item()  # [mag]
-        magnitude = -2.5 * np.log10(self.get_flux()) + zeropoint  # [mag]
+        magnitude = magnitude_from_flux_at_zeropoint(self.get_flux(), zeropoint)  # [mag]
         return float(relative_flux_from_delta_magnitude(magnitude))
 
     def build_adaptive_grid(self, pad):
@@ -487,13 +489,13 @@ class SyntheticImage:
         # calculate how far the images are from the center of the scene
         image_radii = []
         for x, y in zip(image_positions[0], image_positions[1]):
-            image_radii.append(np.sqrt((x - (self.num_pix // 2)) ** 2 + (y - (self.num_pix // 2)) ** 2))
+            image_radii.append(quadrature_pair(x - (self.num_pix // 2), y - (self.num_pix // 2)))
 
         x = np.linspace(-self.num_pix // 2, self.num_pix // 2, self.num_pix)
         y = np.linspace(-self.num_pix // 2, self.num_pix // 2, self.num_pix)
         X, Y = np.meshgrid(x, y)
-        distance = np.sqrt((X - (self.strong_lens.kwargs_lens[0]['center_x'] / self.pixel_scale)) ** 2 + (
-                Y - (self.strong_lens.kwargs_lens[0]['center_y'] / self.pixel_scale)) ** 2)
+        distance = quadrature_pair(X - (self.strong_lens.kwargs_lens[0]['center_x'] / self.pixel_scale),
+                       Y - (self.strong_lens.kwargs_lens[0]['center_y'] / self.pixel_scale))
 
         min = np.min(image_radii) - pad
         if min < 0:

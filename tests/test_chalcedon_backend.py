@@ -145,6 +145,45 @@ def test_builtin_analytic_sample_uses_native_model(monkeypatch):
     assert np.isfinite(source_x).all() and np.isfinite(source_y).all()
 
 
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+def test_synthetic_image_maggies_reuses_shared_magnitude_conversion(dtype, monkeypatch):
+    from unittest.mock import Mock
+    import tdpy.astro as astro
+    from tdpy.exoplanet import relative_flux_from_delta_magnitude
+    from mejiro.synthetic_image import SyntheticImage
+
+    image = SyntheticImage.__new__(SyntheticImage)
+    image.data = np.array([[1.25, 2.75], [0.5, 8.3]], dtype=dtype)
+    image.magnitude_zeropoint = 25.3  # [mag]
+    magnitude = -2.5 * np.log10(np.sum(image.data)) + image.magnitude_zeropoint  # [mag]
+    expected = float(relative_flux_from_delta_magnitude(magnitude))
+    shared = Mock(wraps=astro.magnitude_from_flux_at_zeropoint)
+    monkeypatch.setattr(astro, 'magnitude_from_flux_at_zeropoint', shared)
+    assert image.get_maggies() == expected
+    shared.assert_called_once_with(np.sum(image.data), image.magnitude_zeropoint)
+
+
+def test_synthetic_image_maggies_uses_tdpy():
+    import subprocess
+    import sys
+
+    code = '''
+import numpy as np
+import tdpy.astro
+import tdpy.util
+from tdpy.exoplanet import relative_flux_from_delta_magnitude
+assert callable(tdpy.astro.magnitude_from_flux_at_zeropoint)
+from mejiro.synthetic_image import SyntheticImage
+image = SyntheticImage.__new__(SyntheticImage)
+image.data = np.array([[1.25, 2.75], [0.5, 8.3]], dtype=np.float32)
+image.magnitude_zeropoint = 25.3
+expected = float(relative_flux_from_delta_magnitude(-2.5 * np.log10(image.data.sum()) + 25.3))
+assert image.get_maggies() == expected
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
 def test_roman_sample_renders_without_lenstronomy_and_preserves_reference_images(monkeypatch):
     original_import = builtins.__import__
 

@@ -57,6 +57,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 import yaml
+from tdpy.statistics import maximum_absolute_over_peak
 from tqdm import tqdm
 
 logger = logging.getLogger(__name__)
@@ -176,7 +177,7 @@ def compare(a, b, mask=None):
     diff = a - b
     return {
         'median_frac_err': float(np.median(np.abs(diff[mask]) / b[mask])),
-        'max_over_peak': float(np.abs(diff).max() / b.max()),
+        'max_over_peak': float(maximum_absolute_over_peak(diff, b.max())),
         'peak_ratio': float(a.max() / b.max()),
         'flux_ratio': float(a.sum() / b.sum()),
     }

@@ -43,6 +43,68 @@ def test_stellar_to_main_halo_mass_sampled_returns_scalar():
     assert result > 0
 
 
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('kind', ['array', 'scalar', 'masked', 'quantity'])
+def test_einstein_mass_normalization_is_shared_and_preserves_formulas(dtype, kind):
+    import chalcedon
+
+    if hasattr(chalcedon, 'einstein_mass_normalization'):
+        assert cosmo.einstein_mass_normalization is chalcedon.einstein_mass_normalization
+    assert cosmo._EINSTEIN_MASS_NORMALIZATION == cosmo.einstein_mass_normalization() == 10**11.09
+    mass = np.array([0., 1e10, 1e11, 1e12], dtype=dtype)  # [M_sun]
+    if kind == 'scalar':
+        mass = mass[1]
+    elif kind == 'masked':
+        mass = np.ma.array(mass, mask=[False, True, False, False])
+    elif kind == 'quantity':
+        mass = mass * u.M_sun
+    original = mass.copy()
+    expected_radius = np.sqrt(mass / 10**11.09) * np.sqrt(.6 / (.7 * 1.4))
+    radius = cosmo.mass_to_einstein_radius(mass, .7, 1.4, .6)
+    np.testing.assert_array_equal(radius, expected_radius)
+    assert radius.dtype == expected_radius.dtype
+    expected_mass = ((.7 * 1.4) / .6) * np.power(radius, 2) * 10**11.09
+    recovered = cosmo.einstein_radius_to_mass(radius, .7, 1.4, .6)
+    np.testing.assert_array_equal(recovered, expected_mass)
+    assert recovered.dtype == expected_mass.dtype
+    np.testing.assert_array_equal(mass, original)
+
+
+def test_einstein_mass_normalization_is_initialized_from_chalcedon():
+    import subprocess
+    import sys
+
+    code = '''
+from unittest.mock import Mock
+import chalcedon
+shared = Mock(wraps=chalcedon.einstein_mass_normalization)
+chalcedon.einstein_mass_normalization = shared
+from mejiro.cosmo import cosmo
+assert cosmo._EINSTEIN_MASS_NORMALIZATION == 10**11.09
+shared.assert_called_once_with()
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_einstein_mass_normalization_uses_chalcedon():
+    import subprocess
+    import sys
+
+    code = '''
+import numpy as np
+import chalcedon
+assert callable(chalcedon.einstein_mass_normalization)
+from mejiro.cosmo import cosmo
+assert cosmo._EINSTEIN_MASS_NORMALIZATION == 10**11.09
+mass = np.array([1e10, 1e11], dtype=np.float32)
+expected = np.sqrt(mass / 10**11.09) * np.sqrt(.6 / (.7 * 1.4))
+np.testing.assert_array_equal(cosmo.mass_to_einstein_radius(mass, .7, 1.4, .6), expected)
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
 def test_mass_to_einstein_radius():
     # with m = 10^11.09 and unit distances, theta_E = sqrt(1) * sqrt(1) = 1
     m_star = 10 ** 11.09

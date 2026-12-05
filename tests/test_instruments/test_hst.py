@@ -1,6 +1,9 @@
+import numpy as np
 import pytest
 from astropy.units import Quantity
+from unittest.mock import Mock
 
+import mejiro.instruments.hst as hst_module
 from mejiro.instruments.hst import HST
 
 
@@ -68,6 +71,25 @@ def test_get_gain_is_band_independent():
 def test_build_obsmode_format():
     obsmode = HST.build_obsmode('uvis1', 'f438w', '60035', '6.0')
     assert obsmode == 'wfc3,uvis1,f438w,mjd#60035,aper#6.0'
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('scalar', [True, False])
+def test_calculate_zp_abmag_uses_shared_magnitude_conversion(dtype, scalar, monkeypatch):
+    values = np.array([1.e-19, 2.e-18, 3.e-17], dtype=dtype)
+    if scalar:
+        values = values[1]
+    bandpass = Mock()
+    bandpass.unit_response.return_value.value = values
+    bandpass.pivot.return_value.value = dtype(5000.)
+    bandpass.photbw.return_value.value = dtype(1000.)
+    shared = Mock(wraps=hst_module.magnitude_from_flux_at_zeropoint)
+    monkeypatch.setattr(hst_module, 'magnitude_from_flux_at_zeropoint', shared)
+    expected = -21.1 - 2.5 * np.log10(values) - 5 * np.log10(dtype(5000.)) + 18.6921
+    actual = HST.calculate_zp_abmag(bandpass)
+    np.testing.assert_array_equal(actual, expected)
+    assert np.asarray(actual).dtype == np.asarray(expected).dtype
+    shared.assert_called_once_with(values, -21.1, zeropoint_first=True)
 
 
 def test_default_params_and_validate():

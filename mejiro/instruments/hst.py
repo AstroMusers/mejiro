@@ -5,6 +5,7 @@ from chalcedon.imaging import data_util
 import stsynphot as stsyn
 from astropy import units as u
 from astropy.units import Quantity
+from tdpy.astro import magnitude_from_flux_at_zeropoint
 from fractions import Fraction
 from glob import glob
 
@@ -67,7 +68,7 @@ class HST(Instrument):
     def calculate_zp_abmag(bp):
         # STMag
         photflam = bp.unit_response(stsyn.conf.area)  # inverse sensitivity in flam
-        stmag = -21.1 - 2.5 * np.log10(photflam.value)
+        stmag = magnitude_from_flux_at_zeropoint(photflam.value, -21.1, zeropoint_first=True)
 
         # Pivot Wavelength and bandwidth
         photplam = bp.pivot()  # pivot wavelength in angstroms

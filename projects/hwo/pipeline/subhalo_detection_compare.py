@@ -11,6 +11,7 @@ from pyHalo.Halos.lens_cosmo import LensCosmo
 from pyHalo.concentration_models import preset_concentration_models
 from scipy.stats import chi2
 from tqdm import tqdm
+from tdpy.numerics import quadrature_pair
 
 from mejiro.analysis import stats
 from mejiro.synthetic_image import SyntheticImage
@@ -77,7 +78,7 @@ def process_lens(params):
     
     # calculate image position and set subhalo position
     image_x, image_y = synth_no_subhalo.get_image_positions(pixel=False)
-    image_distance = np.sqrt(image_x ** 2 + image_y ** 2)
+    image_distance = quadrature_pair(image_x, image_y)
     # more_distant_image_index = np.argmax(image_distance)
     image_index = rng.integers(0, len(image_distance))
     halo_x = image_x[image_index]
@@ -110,7 +111,7 @@ def process_lens(params):
 
     # build circular mask: True outside the circle, False inside
     yy, xx = np.indices(exposure_no_subhalo.data.shape)
-    mask = np.sqrt((xx - coords_x) ** 2 + (yy - coords_y) ** 2) > radius_pix
+    mask = quadrature_pair(xx - coords_x, yy - coords_y) > radius_pix
 
     # mask the exposure, leaving only the region around the subhalo position
     masked_exposure_no_subhalo = np.ma.masked_array(exposure_no_subhalo.data, mask=mask)

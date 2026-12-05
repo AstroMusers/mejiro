@@ -12,6 +12,13 @@ from mejiro.engines.stpsf_engine import STPSFEngine
 from mejiro.utils import util
 
 
+@pytest.mark.parametrize('shape,pad', [((65, 65), 3), ((66, 66), 3), ((64, 80), 2), ((66, 66), 0)])
+def test_crop_edge_effects_even_and_odd(shape, pad):
+    image = np.arange(np.prod(shape)).reshape(shape)
+    expected = image[pad:shape[0] - pad, pad:shape[1] - pad]
+    np.testing.assert_equal(Exposure.crop_edge_effects(image, pad), expected)
+
+
 @pytest.mark.parametrize("strong_lens", [SampleGG(), Sample1()])
 def test_exposure_with_galsim_engine(strong_lens, test_data_dir):
     from mejiro.engines.galsim_engine import GalSimEngine
