@@ -4,6 +4,14 @@ Add to this file as changes land on `main`; rename it to `vX.Y.Z.md` at the next
 
 ### Pipeline
 
+- **`synthetic_image.neighbors`** (default `null`): adds other small galaxies to each scene in
+  step 04, through the new `mejiro.neighbors` module. `satellites` draws satellites of the lens
+  galaxy, whose number follows from its halo mass and whose colors are close to its own. `field`
+  draws galaxies along the line of sight from the step 01a tables. A config can also name a class
+  of your own. Neighbors have light but no mass, so ones that should distort the arcs are left out
+  (`synthetic_image.neighbors_max_shear`, default `0.05`). Each system's are listed in
+  `04/neighbors_<name>.ecsv`. `SyntheticImage` takes them as `neighbors`. See the new
+  [Neighbors](https://mejiro.readthedocs.io/en/latest/mejiro/neighbors.html) page.
 - **`exposure.usecrds`** (default `false`): set it to `true` and `_05_romanisim.py` takes
   romanisim's detector model from CRDS reference files (dark, flat, gain, read noise,
   linearity, saturation, IPC, distortion and the MA table) instead of romanisim's built-in
@@ -20,6 +28,9 @@ Add to this file as changes land on `main`; rename it to `vX.Y.Z.md` at the next
 
 ### Bug fixes
 
+- `_05_romanisim.py` no longer wraps light around a tile when it shifts an oversampled image to its
+  sub-pixel position. A galaxy cut by a tile's edge would have left a ghost on the opposite edge.
+  A lens alone barely reaches the edges, so existing datasets change very little.
 - `make_substructure_csv.py` now takes the config with `--config` (and an optional `--data_dir`), like the other pipeline scripts. Before, it always read a hardcoded config from the repository's old `projects/` directory, which no longer exists.
 
 ### Dependencies

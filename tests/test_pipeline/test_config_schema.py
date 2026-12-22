@@ -324,6 +324,8 @@ def test_remap_bands_is_silent_when_set(config, caplog):
     ('snr', 'snr_detector_position', (2043, 2043)),
     ('survey', 'remap_bands', None),
     ('exposure', 'usecrds', False),  # added after v4.0.0; configs without it keep romanisim's defaults
+    ('synthetic_image', 'neighbors', None),  # added after v4.0.0; configs without it get none
+    ('synthetic_image', 'neighbors_max_shear', 0.05),  # added with it
 ])
 def test_default_matches_the_old_get(config, section, key, default):
     mapping = config[section] if section else config
@@ -337,7 +339,22 @@ def test_defaults_are_the_only_ones():
     defaults = {name for name, key in config_schema.KEYS.items() if key.has_default}
     assert defaults == {'logging_level', 'synthetic_image.oversample',
                         'synthetic_image.deflector_only_fraction', 'snr.snr_detector_position',
-                        'survey.remap_bands', 'exposure.usecrds'}
+                        'survey.remap_bands', 'exposure.usecrds', 'synthetic_image.neighbors',
+                        'synthetic_image.neighbors_max_shear'}
+
+
+def test_step_04_needs_the_survey_area_only_for_neighbors(config):
+    del config['survey']['area']
+    validate(config, '04')
+    config['synthetic_image']['neighbors'] = [{'model': 'field', 'band': 'F129', 'mag_limit': 28}]
+    with pytest.raises(ConfigError, match='missing `survey.area`, required by step 04'):
+        validate(config, '04')
+
+
+def test_neighbors_must_be_a_list_of_mappings(config):
+    config['synthetic_image']['neighbors'] = ['satellites']
+    with pytest.raises(ConfigError, match='synthetic_image.neighbors'):
+        validate(config, '04')
 
 
 @pytest.mark.parametrize('section, key', [(None, 'nice'), ('survey', 'num_galaxy_tables'),

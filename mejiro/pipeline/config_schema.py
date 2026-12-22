@@ -113,6 +113,7 @@ NUMBER = Type('number', _is_number)
 MAPPING = Type('mapping', lambda value: isinstance(value, dict))
 LIST_OF_STR = _list_of(STR, 'list of strings')
 LIST_OF_INT = _list_of(INT, 'list of integers')
+LIST_OF_MAPPINGS = _list_of(MAPPING, 'list of mappings')
 # YAML loads an unquoted 2027-04-15T00:00:00 as a datetime, and an unquoted 0.1 as a float
 DATE = Type('date or ISO-8601 string', lambda value: isinstance(value, (str, datetime.date)))
 VERSION = Type('string or number', lambda value: isinstance(value, str) or _is_number(value))
@@ -149,6 +150,11 @@ def _partial_substructure(context):
     return _is_number(fraction) and fraction < 1
 
 
+def _has_neighbors(context):
+    neighbors = _lookup(context.config, 'synthetic_image.neighbors')
+    return isinstance(neighbors, (list, tuple)) and len(neighbors) > 0
+
+
 def _is_roman(context):
     instrument = _lookup(context.config, 'instrument')
     return isinstance(instrument, str) and instrument.lower() == 'roman'
@@ -160,6 +166,7 @@ USE_SLHAMMOCKS = Condition('``survey.use_slhammocks_pipeline`` is ``True``',
                            _is_true('survey.use_slhammocks_pipeline'))
 LABELED = Condition('``dataset.labeled`` is ``True``', _is_true('dataset.labeled'))
 PARTIAL_SUBSTRUCTURE = Condition('``subhalos.fraction`` is below 1', _partial_substructure)
+NEIGHBORS = Condition('``synthetic_image.neighbors`` is set', _has_neighbors)
 ROMAN = Condition('``instrument`` is ``roman``', _is_roman)
 ROMANISIM_INPUT = Condition('the input came from ``_05_romanisim.py``', _romanisim_input)
 GALSIM_INPUT = Condition('the input came from ``_05_galsim.py``', lambda context: not _romanisim_input(context))
@@ -333,7 +340,8 @@ SCHEMA = (
                 ``hash((seed, 'table', table_index))``, in ``_01b_run_survey_simulation.py`` for
                 the per-run draw via ``hash((seed, run))``, in ``_03_generate_subhalos.py`` to
                 seed the substructure assignment mask, in ``_04_create_synthetic_images.py`` to
-                choose each system's detector position and whether it is rendered deflector-only
+                choose each system's detector position, its neighbors (see
+                ``synthetic_image.neighbors``) and whether it is rendered deflector-only
                 (see ``synthetic_image.deflector_only_fraction``), and in ``_05_romanisim.py`` to
                 derive per-batch RNGs
                 (``batch_seed = seed + sca_num * 10000 + band_idx * 1000 + batch_idx``). Typically
@@ -435,15 +443,17 @@ SCHEMA = (
                 population draws at the cost of completeness. Used for both the total-population
                 and detectable-population draws.
                 """),
-            Key('survey.area', NUMBER, required_by=('01a', '01b'),
+            Key('survey.area', NUMBER, required_by=('01a', '01b', Need('04', NEIGHBORS)),
                 description="""
                 Survey area in ``deg2`` (the unit is asserted in
                 ``_01b_run_survey_simulation.py`` via ``Quantity(value=area, unit='deg2')``). Must
                 match the ``fsky`` value of the chosen SkyPy config.
 
                 Used in ``_01a_generate_galaxy_tables.py`` to build ``sky_area`` for the SkyPy and
-                SLHammocks pipelines, and in ``_01b_run_survey_simulation.py`` for the same
-                purpose plus the per-square-degree lens density logged after the survey.
+                SLHammocks pipelines, in ``_01b_run_survey_simulation.py`` for the same
+                purpose plus the per-square-degree lens density logged after the survey, and in
+                ``_04_create_synthetic_images.py`` for the number of galaxies per unit area in a
+                galaxy table (see ``synthetic_image.neighbors``).
                 """),
             Key('survey.skypy_config', STR, required_by=('01a',),
                 description="""
@@ -726,6 +736,40 @@ SCHEMA = (
                 stays the same across ``--resume``. The realized fraction is approximate.
                 ``_06_h5_export.py`` records each system's ``deflector_only`` flag: in the HDF5
                 file when ``dataset.labeled`` is ``True``, otherwise in the answer key.
+                """),
+            Key('synthetic_image.neighbors', LIST_OF_MAPPINGS, default=None, nullable=True, read_by=('04',),
+                description="""
+                Other galaxies to add to each scene: a list of models from :mod:`mejiro.neighbors`,
+                each of which draws some. ``null``, the default, adds none. For example:
+
+                .. code-block:: yaml
+
+                    neighbors:
+                      - model: satellites
+                        band: F129
+                        mag_limit: 28
+                      - model: field
+                        band: F129
+                        mag_bright: 21
+                        mag_limit: 28
+
+                ``model`` is ``satellites`` (satellites of the lens galaxy, in number set by its
+                halo mass, with colors close to its own), ``field`` (galaxies along the line of
+                sight, drawn from the step 01a galaxy tables, which must still exist), or
+                ``package.module:ClassName`` for a class of your own. The other items are the
+                model's parameters: see :doc:`/mejiro/neighbors`. ``band`` is the band that the
+                magnitude limits are in.
+
+                Neighbors have light but no mass, so ones that should distort the arcs are left out
+                (see ``synthetic_image.neighbors_max_shear``). They're drawn from ``seed`` and the
+                system's name, so they're the same in every band and across ``--resume``.
+                """),
+            Key('synthetic_image.neighbors_max_shear', NUMBER, default=0.05, nullable=True, read_by=('04',),
+                description="""
+                Leave out neighbors that would shear the nearest arc by more than this if they had
+                mass, estimated from each one's stellar mass, redshift and distance from the arcs
+                (see :func:`mejiro.neighbors.shear_on_arcs`). Lower values keep the arcs clearer,
+                and cost more satellites. ``null`` keeps every neighbor.
                 """),
         ),
     ),

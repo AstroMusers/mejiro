@@ -6,7 +6,7 @@ Structure
 1. **Layers.** A module may import only from its own layer or a lower one, directly or indirectly. ``import mejiro`` is allowed everywhere, for finding the package's files. Every top-level module must belong to a layer. From highest to lowest:
 
    - ``pipeline``
-   - ``exposure``, ``galaxy_galaxy``, ``lensed_supernova``, ``plots``, ``point_wfi``, ``strong_lens``, ``style``, ``synthetic_image``
+   - ``exposure``, ``galaxy_galaxy``, ``lensed_supernova``, ``neighbors``, ``plots``, ``point_wfi``, ``strong_lens``, ``style``, ``synthetic_image``
    - ``instruments``
    - ``engines``, ``analysis``, ``cosmo``
    - ``utils``

@@ -92,7 +92,7 @@ exhaustive = true  # every new top-level module has to be given a layer here
 exhaustive_ignores = ["_version"]
 layers = [
     "pipeline",
-    "exposure : galaxy_galaxy : lensed_supernova : plots : point_wfi : strong_lens : style : synthetic_image",
+    "exposure : galaxy_galaxy : lensed_supernova : neighbors : plots : point_wfi : strong_lens : style : synthetic_image",
     "instruments",
     "engines : analysis : cosmo",
     "utils",

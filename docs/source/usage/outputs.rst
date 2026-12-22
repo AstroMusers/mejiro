@@ -21,7 +21,7 @@ All output goes under ``<data_dir>/<pipeline_label>/`` (``<pipeline_label>_dev/`
    * - ``03/``
      - The same lenses with substructure added: ``lens_<name>.pkl``. Systems pyHalo couldn't handle are saved as ``failed_<name>.pkl``.
    * - ``04/``
-     - Synthetic images: ``SyntheticImage_<name>_<band>.pkl``, or ``.npz`` with ``synthetic_image.serialization: lightweight``. Failures are saved as ``failed_<name>_<band>.pkl``.
+     - Synthetic images: ``SyntheticImage_<name>_<band>.pkl``, or ``.npz`` with ``synthetic_image.serialization: lightweight``. Failures are saved as ``failed_<name>_<band>.pkl``. With ``synthetic_image.neighbors``, also ``neighbors_<name>.ecsv``: a table of the other galaxies in each system's images (see :doc:`../mejiro/neighbors`). They aren't exported to the HDF5 dataset. Read it with ``astropy.table.Table.read``.
    * - ``05_galsim/``
      - Exposures from ``_05_galsim.py``: ``Exposure_<name>_<band>.pkl``, or ``.npz`` with ``imaging.serialization: lightweight``.
    * - ``05_romanisim/``

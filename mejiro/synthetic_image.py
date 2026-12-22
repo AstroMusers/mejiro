@@ -26,6 +26,9 @@ class SyntheticImage:
     # Class-level default so SyntheticImages pickled before ``oversample`` existed still
     # answer it (and the native_* properties below); __init__ sets it per instance.
     oversample = 1
+    # likewise for ``neighbors``
+    neighbors = None
+    neighbors_surface_brightness = None
 
     DEFAULT_KWARGS_NUMERICS = {
         'supersampling_factor': 5,  # super sampling factor of (partial) high resolution ray-tracing
@@ -51,7 +54,8 @@ class SyntheticImage:
                  kwargs_psf={},
                  pieces=False,
                  deflector_only=False,
-                 oversample=1
+                 oversample=1,
+                 neighbors=None
                  ):
         """
         Initialize a SyntheticImage object.
@@ -94,13 +98,20 @@ class SyntheticImage:
             ``kwargs_psf`` to carry a kernel at the *oversampled* resolution with
             ``point_source_supersampling_factor == 1`` so lenstronomy does not degrade
             it -- see ``mejiro.utils.lenstronomy_util.get_pixel_psf_kwargs``.
+        neighbors : astropy.table.Table, optional
+            Other galaxies to add to the scene, as drawn by
+            ``mejiro.neighbors.draw_neighbors``, which leaves out any that should distort the
+            arcs, since they have light but no mass here. The strong lens
+            deflects the ones marked ``lensed`` (none, if ``deflector_only``). With ``pieces``,
+            their light alone is stored as ``neighbors_surface_brightness``.
 
         Raises
         ------
         ValueError
             If the specified band is not valid for the instrument, if ``oversample``
-            is not a positive odd integer, or if ``oversample > 1`` is combined with a
-            PSF kernel lenstronomy would degrade.
+            is not a positive odd integer, if ``oversample > 1`` is combined with a
+            PSF kernel lenstronomy would degrade, or if ``neighbors`` are given for a strong
+            lens defined by lenstronomy amplitudes, which has no magnitude zeropoint.
 
         Notes
         -----
@@ -138,6 +149,7 @@ class SyntheticImage:
         self.pieces = pieces
         self.deflector_only = deflector_only
         self.oversample = oversample
+        self.neighbors = neighbors
 
         # calculate size of scene. The native (detector) grid is sized first and the
         # oversampled grid derived from it, NOT sized directly at the finer scale:
@@ -284,9 +296,77 @@ class SyntheticImage:
         else:
             self.lens_surface_brightness, self.source_surface_brightness = None, None
 
+        if self.neighbors is not None:
+            neighbors_surface_brightness = self._render_neighbors()
+            self.data = self.data + neighbors_surface_brightness
+            if self.pieces:
+                self.neighbors_surface_brightness = neighbors_surface_brightness
+
         end = time.time()
         self.calc_time = end - start
         logger.info(f'Synthetic image calculation time: {util.calculate_execution_time(start, end, unit="s")}')
+
+    def _render_neighbors(self):
+        """The light of ``self.neighbors`` alone, convolved with the PSF.
+
+        The ones marked ``lensed`` are ray-shot through the lens's macromodel, with its deflection
+        angles scaled to each one's redshift. Subhalos are left out: they'd make this much slower,
+        and their effect on such faint galaxies is too small to see.
+        """
+        from lenstronomy.LensModel.lens_model import LensModel
+        from lenstronomy.LightModel.light_model import LightModel
+
+        if self.magnitude_zeropoint is None:
+            raise ValueError('neighbors need a magnitude zeropoint, but this strong lens is defined by '
+                             'lenstronomy amplitudes')
+        zeropoint = _to_plain_float(self.magnitude_zeropoint)
+
+        def build_light(galaxies, **kwargs):
+            light_model = LightModel(['SERSIC_ELLIPSE'] * len(galaxies), **kwargs)
+            kwargs_light = [{
+                'magnitude': float(galaxy[f'mag_{self.band}']),
+                'R_sersic': float(galaxy['R_sersic']),
+                'n_sersic': float(galaxy['n_sersic']),
+                'e1': float(galaxy['e1']),
+                'e2': float(galaxy['e2']),
+                'center_x': float(galaxy['x']),
+                'center_y': float(galaxy['y']),
+            } for galaxy in galaxies]
+            return light_model, data_util.magnitude2amplitude(light_model, kwargs_light, zeropoint)
+
+        lens = self.strong_lens
+
+        def lensing_efficiency(z):
+            return (lens.cosmo.angular_diameter_distance(lens.z_lens, z)
+                    / lens.cosmo.angular_diameter_distance(z)).value
+
+        lensed = np.asarray(self.neighbors['lensed'], dtype=bool) & (not self.deflector_only)
+        unlensed_model, kwargs_unlensed = build_light(self.neighbors[~lensed])
+        # the lens model's deflection angles are for a source at z_source
+        scaling = [max(lensing_efficiency(z) / lensing_efficiency(lens.z_source), 0.)
+                   for z in self.neighbors['z'][lensed]]
+        lensed_model, kwargs_lensed = build_light(self.neighbors[lensed], deflection_scaling_list=scaling)
+
+        if lens.lens_model_list_macromodel is None:  # no substructure
+            lens_model_list, kwargs_lens = lens.lens_model_list, lens.kwargs_lens
+        else:
+            lens_model_list, kwargs_lens = lens.lens_model_list_macromodel, lens.kwargs_lens_macromodel
+
+        # evaluate the light at least every 0.025 arcsec, enough for these sizes. The factor has to
+        # be odd to put a sample at the center of each pixel.
+        supersampling_factor = int(np.ceil(self.pixel_scale / 0.025))
+        supersampling_factor += 1 - supersampling_factor % 2
+
+        image_model = ImageModel(data_class=self.pixel_grid,
+                                 psf_class=self.psf_class,
+                                 lens_model_class=LensModel(lens_model_list),
+                                 source_model_class=lensed_model,
+                                 lens_light_model_class=unlensed_model,
+                                 kwargs_numerics={'supersampling_factor': supersampling_factor,
+                                                  'compute_mode': 'regular'})
+        return image_model.image(kwargs_lens=kwargs_lens,
+                                 kwargs_source=kwargs_lensed,
+                                 kwargs_lens_light=kwargs_unlensed)
 
     @property
     def native_pixel_scale(self):

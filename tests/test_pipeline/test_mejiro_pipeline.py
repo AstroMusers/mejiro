@@ -4,6 +4,7 @@ import os
 import h5py
 import pytest
 import yaml
+from astropy.table import Table
 
 import mejiro
 from mejiro.pipeline.mejiro_pipeline import Pipeline
@@ -148,10 +149,17 @@ def test_pipeline_run(tmp_path, serialization):
 def test_roman_test_pipeline_run(tmp_path):
     # test_pipeline_run covers one detector, one PSF position and one band. This covers several
     # of each, and the PSFs it reads are cached in tests/test_data, so CI needs no STPSF data.
+    # It also adds neighbors to the scenes, which the shipped config doesn't.
     with open(ROMAN_TEST_CONFIG) as f:
         config = yaml.safe_load(f)
+    config['synthetic_image']['neighbors'] = [
+        {'model': 'satellites', 'band': 'F129', 'mag_limit': 28},
+        {'model': 'field', 'band': 'F129', 'mag_limit': 28},
+    ]
+    config_file = tmp_path / 'config.yaml'
+    config_file.write_text(yaml.safe_dump(config))
 
-    pipeline = Pipeline(config_file=ROMAN_TEST_CONFIG, data_dir=str(tmp_path), _test_mode=True)
+    pipeline = Pipeline(config_file=str(config_file), data_dir=str(tmp_path), _test_mode=True)
     pipeline.run()
 
     pipeline_dir = tmp_path / "roman_test_dev"
@@ -163,6 +171,13 @@ def test_roman_test_pipeline_run(tmp_path):
             f"step 01b wrote no lenses for {sca}"
         assert list((pipeline_dir / "02" / sca).glob("lens_roman_test_*.pkl")), \
             f"step 02 wrote no lenses for {sca}"
+
+    # step 04 listed each system's neighbors
+    neighbor_files = list((pipeline_dir / "04").glob("sca*/neighbors_roman_test_*.ecsv"))
+    assert len(neighbor_files) == config['limit']
+    for path in neighbor_files:
+        neighbors = Table.read(path)
+        assert {f'mag_{band}' for band in config['synthetic_image']['bands']} <= set(neighbors.colnames)
 
     # every system that reaches step 06 has an exposure and a synthetic image in every band
     h5_files = list((pipeline_dir / "06").glob("roman_test_v_0_1.h5"))

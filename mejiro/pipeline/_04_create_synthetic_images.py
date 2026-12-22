@@ -42,6 +42,10 @@ Worker threading (JAX CPU path):
 Input comes from step 02 or 03 (``--prev-step``, default 03); outputs land in
 ``<pipeline_dir>/04/`` for consumption by the 05 scripts.
 
+``synthetic_image.neighbors`` in the config adds satellites of the lens galaxy and galaxies along
+the line of sight (see ``mejiro.neighbors``). Each system's are drawn once, so they're the same in
+every band, and listed in ``neighbors_<name>.ecsv`` next to its images.
+
 Usage:
     python3 _04_create_synthetic_images.py --config <config.yaml> [--data_dir <dir>] [--prev-step {02,03}] [--resume] [--sequential]
 """
@@ -69,6 +73,7 @@ from glob import glob
 import numpy as np
 from tqdm import tqdm
 
+from mejiro.neighbors import Scene, build_models, draw_neighbors
 from mejiro.utils import roman_util, util
 from mejiro.pipeline.pipeline_helper import PipelineHelper
 
@@ -129,12 +134,44 @@ def _detector_position(name, seed, possible_positions):
     return possible_positions[int(h[:8], 16) % len(possible_positions)]
 
 
+def _find_galaxy_tables(pipeline, neighbor_models):
+    """Paths to step 01a's galaxy tables, if any neighbor model draws from them."""
+    if not any(model.uses_galaxy_table for model in neighbor_models):
+        return []
+    table_dir = pipeline.step_dir('01a')
+    paths = sorted(glob(os.path.join(table_dir, 'galaxy_table_*.pkl')))
+    if not paths:
+        raise FileNotFoundError(f'synthetic_image.neighbors includes a model that needs the galaxy '
+                                f'tables from step 01a, and there are none in {table_dir}')
+    return paths
+
+
+def _draw_neighbors(lens, pipeline, synthetic_image_config, neighbor_models, galaxy_table, deflector_only):
+    """Draw a system's neighbors: the same ones every time, for a given ``seed`` and lens name."""
+    scene = Scene.from_strong_lens(lens, synthetic_image_config['fov_arcsec'], synthetic_image_config['bands'],
+                                   galaxy_table=galaxy_table,
+                                   galaxy_table_area=pipeline.config['survey']['area'])
+    h = hashlib.md5(f"{pipeline.config['seed']}_neighbors_{lens.name}".encode()).hexdigest()
+    # deflector-only systems have no arcs to keep clear, but they get the same check. Otherwise large
+    # neighbors would only be found near the lens galaxies without arcs, which a classifier could learn.
+    neighbors = draw_neighbors(neighbor_models, scene, np.random.default_rng(int(h, 16)),
+                               max_shear=synthetic_image_config['neighbors_max_shear'])
+    if deflector_only:
+        neighbors['lensed'][:] = False  # there's no lensing at all in these
+    return neighbors
+
+
 def main(args):
     start = time.time()
 
     pipeline = PipelineHelper(args, args.prev_step, SCRIPT_NAME, SUPPORTED_INSTRUMENTS,
                               delete_existing_output=False)
     PipelineHelper.patch_astropy_for_mejiro_v2_pickles()  # remove after re-pickling inputs under mejiro-v3
+
+    synthetic_image_config = pipeline.config['synthetic_image']
+    # before any output is deleted, so that a mistake in the config doesn't cost the previous run
+    neighbor_models = build_models(synthetic_image_config['neighbors'])
+    galaxy_tables = _find_galaxy_tables(pipeline, neighbor_models)
 
     if not args.resume:
         existing = [p for p in glob(os.path.join(pipeline.output_dir, '**', '*'), recursive=True)
@@ -146,7 +183,6 @@ def main(args):
             )
             util.clear_directory(pipeline.output_dir)
 
-    synthetic_image_config = pipeline.config['synthetic_image']
     psf_config = pipeline.config['psf']
     use_jax = pipeline.config['jaxtronomy']['use_jax']
 
@@ -236,8 +272,21 @@ def main(args):
             f'Rendering ~{deflector_only_fraction * 100:.0f}% of systems as deflector-only '
             f'(lens galaxy light only, no source or lensing)'
         )
+    if neighbor_models:
+        logger.info('Adding neighbors to each scene: ' + ', '.join(map(str, neighbor_models)))
+
+    def _galaxy_table_for(input_pickle):
+        # the table that step 01b drew this lens's detector from, whose magnitudes are for it
+        if not galaxy_tables:
+            return None
+        index = 0
+        if pipeline.instrument_name == 'roman':
+            index = pipeline.detectors.index(pipeline.parse_sca_from_filename(input_pickle))
+        return galaxy_tables[index % len(galaxy_tables)]
+
     tuple_list = [(pipeline, synthetic_image_config, psf_config, input_pickle, serialization,
-                   _is_deflector_only(_lens_name(input_pickle), seed, deflector_only_fraction))
+                   _is_deflector_only(_lens_name(input_pickle), seed, deflector_only_fraction),
+                   neighbor_models, _galaxy_table_for(input_pickle))
                   for input_pickle in input_pickles]
 
     if not use_jax:
@@ -432,7 +481,8 @@ def create_synthetic_image(input):
     # lenstronomy's heavy import graph; only workers need it.
     from mejiro.synthetic_image import SyntheticImage
 
-    pipeline, synthetic_image_config, psf_config, input_pickle, serialization, deflector_only = input
+    (pipeline, synthetic_image_config, psf_config, input_pickle, serialization, deflector_only,
+     neighbor_models, galaxy_table) = input
     output_ext = '.npz' if serialization == 'lightweight' else '.pkl'
 
     bands = synthetic_image_config['bands']
@@ -472,6 +522,14 @@ def create_synthetic_image(input):
     else:
         output_dir = pipeline.output_dir
 
+    neighbors = None
+    if neighbor_models:
+        neighbors = _draw_neighbors(lens, pipeline, synthetic_image_config, neighbor_models, galaxy_table,
+                                    deflector_only)
+        neighbors_path = os.path.join(output_dir, f'neighbors_{lens.name}.ecsv')
+        neighbors.write(neighbors_path + '.tmp', format='ascii.ecsv', overwrite=True)
+        os.replace(neighbors_path + '.tmp', neighbors_path)
+
     for band in bands:
         output_path = os.path.join(output_dir, f'SyntheticImage_{lens.name}_{band}{output_ext}')
         failed_path = os.path.join(output_dir, f'failed_{lens.name}_{band}.pkl')
@@ -507,7 +565,8 @@ def create_synthetic_image(input):
                                              kwargs_psf=kwargs_psf,
                                              pieces=pieces,
                                              deflector_only=deflector_only,
-                                             oversample=oversample)
+                                             oversample=oversample,
+                                             neighbors=neighbors)
             if serialization == 'lightweight':
                 synthetic_image.save_lightweight(output_path)
             else:
