@@ -19,6 +19,7 @@ mejiro documentation
    mejiro/pipeline.rst
    mejiro/strong_lens.rst
    mejiro/synthetic_image.rst
+   mejiro/neighbors.rst
    mejiro/exposure.rst
    mejiro/analysis.rst
    mejiro/cosmo.rst
