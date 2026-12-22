@@ -558,6 +558,74 @@ def _mosaic_pixel_scale(l2_path):
     return float(np.sqrt(xscale * yscale))
 
 
+def _prepare_l2_for_mosaic(im):
+    """Fill in what MosaicPipeline's FluxStep needs and romanisim leaves out, in place.
+
+    ``im`` is the image ``romanisim.image.simulate`` returns. Its ``meta.cal_step`` is set to
+    :data:`CAL_STEP`, and its photometry conversions are made positive.
+    """
+    im['meta']['cal_step'] = deepcopy(CAL_STEP)
+    phot = im['meta']['photometry']
+    phot['conversion_megajanskys'] = abs(float(phot['conversion_megajanskys']))
+    phot['pixel_area'] = abs(float(phot['pixel_area']))
+
+
+def _coadd_l2s(l2_files, output_dir, product_name, imwcs, pixel_scale=None):
+    """Co-add L2s into one L3 mosaic with romancal's MosaicPipeline, and return its path.
+
+    The L2s must have been through :func:`_prepare_l2_for_mosaic`. The association and the
+    mosaic (``<product_name>*_coadd.asdf``) are written to ``output_dir``. ``imwcs`` is the
+    galsim WCS of the detector the mosaic axes are aligned with (see :func:`_detector_y_pa_deg`).
+    ``pixel_scale`` [arcsec] is the mosaic's; the default is the first L2's at its detector
+    center (:func:`_mosaic_pixel_scale`).
+    """
+    if pixel_scale is None:
+        pixel_scale = _mosaic_pixel_scale(l2_files[0])
+    asn_path = os.path.join(output_dir, f'{product_name}_asn.json')
+    asn = asn_from_list.asn_from_list(
+        [(f, 'science') for f in l2_files], product_name=product_name,
+        with_exptype=True, target='',
+    )
+    _, serialized = asn.dump()
+    with open(asn_path, 'w') as f:
+        f.write(serialized)
+
+    logger.info(f'  Running MosaicPipeline for {product_name}...')
+    MosaicPipeline.call(
+        asn_path, save_results=True, output_dir=output_dir, resample_on_skycell=False,
+        configure_log=False,
+        steps={
+            'skymatch': {'skip': True},
+            'outlier_detection': {'skip': True},
+            'source_catalog': {'skip': True},
+            # align the mosaic axes with the detector axes so tiles stay axis-aligned;
+            # pass the scale explicitly because the step would otherwise derive it at
+            # the boresight.
+            # weight_type: romancal defaults to 'ivm', i.e. weight = 1/var_rnoise. A
+            # romanisim L2 has no var_rnoise array (roman_datamodels' WfiImage schema has
+            # no such field), so romancal reconstructs it as err**2 - var_poisson -- and
+            # both of those are stored as float16. On bright pixels the read-noise term is
+            # a tiny fraction of the total variance, so that subtraction is catastrophic
+            # cancellation: above ~100 DN/s the result is entirely float16 quantization
+            # noise and ~19% of pixels come out negative. stcal discards only non-finite
+            # reciprocals, so a negative variance becomes a negative weight, and drizzle's
+            # sum(w*d)/sum(w) then divides by a denominator that can cross zero -- which
+            # put spikes, zeros and negative surface brightness in the brightest deflector
+            # cores. 'exptime' bypasses the reconstruction entirely, and is the right
+            # weighting regardless since every dither is the same depth from the same
+            # MA table.
+            'resample': {'pixel_scale': pixel_scale,
+                         'rotation': _detector_y_pa_deg(imwcs),
+                         'weight_type': 'exptime'},
+        },
+    )
+
+    coadd_files = glob(os.path.join(output_dir, '*_coadd.asdf'))
+    if not coadd_files:
+        raise FileNotFoundError(f'No *_coadd.asdf produced in {output_dir}')
+    return coadd_files[0]
+
+
 def _extract_cutout(mos_data, cx, cy, tile_size):
     """Extract a ``tile_size`` x ``tile_size`` cutout centered at (cx, cy) from the mosaic,
     NaN-padding if needed."""
@@ -1259,12 +1327,7 @@ def process_batch_l3(task):
                 meta, source_catalog, usecrds=usecrds, psftype='galsim', level=2,
                 rng=galsim.UniformDeviate(batch_seed + d), crparam=dict(), extra_counts=extra_counts,
             )
-
-            # FluxStep prerequisites: inject cal_step and make photometry conversions positive
-            im['meta']['cal_step'] = deepcopy(CAL_STEP)
-            phot = im['meta']['photometry']
-            phot['conversion_megajanskys'] = abs(float(phot['conversion_megajanskys']))
-            phot['pixel_area'] = abs(float(phot['pixel_area']))
+            _prepare_l2_for_mosaic(im)
 
             l2_path = os.path.join(batch_dir, f'dither{d:04d}_wfi{sca_num:02d}_{band.lower()}_cal.asdf')
             af = asdf.AsdfFile()
@@ -1274,51 +1337,10 @@ def process_batch_l3(task):
 
         # 3. co-add the L2s into an L3 mosaic
         product_name = f'mosaic_sca{sca_num:02d}_{band}_batch{batch_idx}'
-        asn_path = os.path.join(batch_dir, f'{product_name}_asn.json')
-        asn = asn_from_list.asn_from_list(
-            [(f, 'science') for f in l2_files], product_name=product_name,
-            with_exptype=True, target='',
-        )
-        _, serialized = asn.dump()
-        with open(asn_path, 'w') as f:
-            f.write(serialized)
-
-        logger.info(f'  Running MosaicPipeline for {product_name}...')
-        MosaicPipeline.call(
-            asn_path, save_results=True, output_dir=batch_dir, resample_on_skycell=False,
-            configure_log=False,
-            steps={
-                'skymatch': {'skip': True},
-                'outlier_detection': {'skip': True},
-                'source_catalog': {'skip': True},
-                # align the mosaic axes with the detector axes so tiles stay axis-aligned;
-                # pass the scale explicitly because the step would otherwise derive it at
-                # the boresight.
-                # weight_type: romancal defaults to 'ivm', i.e. weight = 1/var_rnoise. A
-                # romanisim L2 has no var_rnoise array (roman_datamodels' WfiImage schema has
-                # no such field), so romancal reconstructs it as err**2 - var_poisson -- and
-                # both of those are stored as float16. On bright pixels the read-noise term is
-                # a tiny fraction of the total variance, so that subtraction is catastrophic
-                # cancellation: above ~100 DN/s the result is entirely float16 quantization
-                # noise and ~19% of pixels come out negative. stcal discards only non-finite
-                # reciprocals, so a negative variance becomes a negative weight, and drizzle's
-                # sum(w*d)/sum(w) then divides by a denominator that can cross zero -- which
-                # put spikes, zeros and negative surface brightness in the brightest deflector
-                # cores. 'exptime' bypasses the reconstruction entirely, and is the right
-                # weighting regardless since every dither is the same depth from the same
-                # MA table.
-                'resample': {'pixel_scale': _mosaic_pixel_scale(l2_files[0]),
-                             'rotation': _detector_y_pa_deg(wcses[0]),
-                             'weight_type': 'exptime'},
-            },
-        )
-
-        coadd_files = glob(os.path.join(batch_dir, '*_coadd.asdf'))
-        if not coadd_files:
-            raise FileNotFoundError(f'No *_coadd.asdf produced in {batch_dir}')
+        coadd_path = _coadd_l2s(l2_files, batch_dir, product_name, wcses[0])
         # close the mosaic before the rmtree below: on NFS an open file cannot be
         # unlinked, which silently leaves the batch_dir behind
-        with rdm.open(coadd_files[0]) as mos:
+        with rdm.open(coadd_path) as mos:
             mos_wcs = mos.meta.wcs
             mos_data = np.array(mos.data, dtype=np.float32)
             # Every cutout comes from the region all dithers cover, so the mosaic's max is
