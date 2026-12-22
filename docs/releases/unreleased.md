@@ -20,6 +20,9 @@ Add to this file as changes land on `main`; rename it to `vX.Y.Z.md` at the next
 
 ### Bug fixes
 
+- `_05_romanisim.py` no longer wraps light around a tile when it shifts an oversampled image to its
+  sub-pixel position. A galaxy cut by a tile's edge would have left a ghost on the opposite edge.
+  A lens alone barely reaches the edges, so existing datasets change very little.
 - `make_substructure_csv.py` now takes the config with `--config` (and an optional `--data_dir`), like the other pipeline scripts. Before, it always read a hardcoded config from the repository's old `projects/` directory, which no longer exists.
 
 ### Dependencies

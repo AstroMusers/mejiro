@@ -152,6 +152,27 @@ def test_matches_exact_reference_where_a_native_shift_does_not(stpsf_kernel):
     assert worst_native_err > 0.01
 
 
+def test_edge_pad_leaves_no_ghost_of_a_galaxy_cut_by_the_edge():
+    """A neighboring galaxy can sit on the tile's edge, and the shift is periodic."""
+    yy, xx = np.mgrid[:N * OV, :N * OV]
+    tile = np.exp(-((xx - N * OV) ** 2 + (yy - N * OV / 2) ** 2) / (2 * 8.0 ** 2))
+
+    periodic = bin_to_native(tile, OV, 0.3, 0.4)
+    padded = bin_to_native(tile, OV, 0.3, 0.4, edge_pad=4)
+
+    # the galaxy is on the right edge, so there should be nothing in the left half
+    left = np.s_[:, :N // 2]
+    assert np.abs(periodic[left]).max() > 0.05 * periodic.max()
+    assert np.abs(padded[left]).max() < 0.01 * padded.max()
+    assert padded.min() > -0.01 * padded.max()
+
+
+def test_edge_pad_changes_nothing_when_the_edges_are_dark(smooth_tile):
+    np.testing.assert_allclose(bin_to_native(smooth_tile, OV, 0.4, 0.3, edge_pad=4),
+                               bin_to_native(smooth_tile, OV, 0.4, 0.3),
+                               atol=1e-6 * smooth_tile.max())
+
+
 def test_oversample_one_is_an_identity():
     tile = np.arange(9.0).reshape(3, 3)
     np.testing.assert_array_equal(bin_to_native(tile, 1), tile)

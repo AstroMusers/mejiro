@@ -158,6 +158,7 @@ PA_APER = 0.0           # deg; PA of the *observatory* Y axis (galsim PA_is_FPA=
 POSITION_ANGLE = 0.0    # WFI position angle passed to PointWFI
 DISTORTION_GUARD = 7    # px added to tile_size for the tile-center pitch (pitch = tile_size + this)
 MARGIN = 50             # extra px kept clear of each detector edge
+EDGE_PAD = 4            # px that tiles are padded by while they're shifted (see bin_to_native)
 
 # MosaicPipeline's FluxStep requires meta.cal_step; romanisim does not populate it.
 CAL_STEP = {
@@ -440,7 +441,7 @@ def _place_tile(counts, electrons, cx, cy, tile_size):
         counts[src_y0:src_y1, src_x0:src_x1] = electrons[tile_y0:tile_y1, tile_x0:tile_x1]
 
 
-def bin_to_native(tile, oversample, frac_x=0.0, frac_y=0.0):
+def bin_to_native(tile, oversample, frac_x=0.0, frac_y=0.0, edge_pad=0):
     """Bin an oversampled step-04 tile down to detector pixels at a given sub-pixel phase.
 
     A step-04 ``SyntheticImage`` rendered with ``oversample > 1`` is the PSF-convolved
@@ -458,8 +459,11 @@ def bin_to_native(tile, oversample, frac_x=0.0, frac_y=0.0):
 
     The shift is a Fourier phase ramp, chosen over ``scipy.ndimage.shift`` because it
     conserves flux exactly (the DC term is untouched) rather than to ~1e-4, is ~2-4x
-    faster, and does not introduce negative pixels. Its periodic wrap is harmless: tile
-    edges sit at sky level, ~5e-5 of peak.
+    faster, and does not introduce negative pixels. It is periodic, though, so whatever is at
+    one edge of the tile affects the opposite one. That is harmless when the tile edges sit at
+    sky level (~5e-5 of peak, for a lens alone), but a neighboring galaxy cut by an edge would
+    leave a ghost of up to half its brightness across the tile, and ringing with negative
+    pixels. ``edge_pad`` prevents that.
 
     Parameters
     ----------
@@ -471,12 +475,17 @@ def bin_to_native(tile, oversample, frac_x=0.0, frac_y=0.0):
         Sub-pixel displacement in **detector** pixels, along the array's second and first
         axes respectively. Positive moves the scene toward higher indices. Normally the
         rounding residual of the system's true position, so ``|frac| <= 0.5``.
+    edge_pad : int
+        Continue the tile's edge values outward by this many detector pixels for the shift, then
+        crop them off again. Light then moves in and out across the edges as it would in a wider
+        image, so the total flux is only preserved to the extent that the edges are at sky level.
+        Default 0, i.e. a periodic shift.
 
     Returns
     -------
     ndarray
         ``(n, n)`` array in detector pixels; each value is the sum over its
-        ``oversample x oversample`` block, so total flux is preserved.
+        ``oversample x oversample`` block, so total flux is preserved (but see ``edge_pad``).
     """
     n_over = tile.shape[0]
     if tile.ndim != 2 or tile.shape[1] != n_over:
@@ -496,9 +505,12 @@ def bin_to_native(tile, oversample, frac_x=0.0, frac_y=0.0):
 
     if frac_x != 0.0 or frac_y != 0.0:
         from scipy.ndimage import fourier_shift
+        pad = edge_pad * oversample
+        tile = np.pad(tile, pad, mode='edge')
         tile = np.real(np.fft.ifft2(
             fourier_shift(np.fft.fft2(tile), (frac_y * oversample, frac_x * oversample))
         ))
+        tile = tile[pad:pad + n_over, pad:pad + n_over]
 
     n = n_over // oversample
     return tile.reshape(n, oversample, n, oversample).sum(3).sum(1)
@@ -1142,12 +1154,13 @@ def process_batch_l2(task):
                     # would put every centroid dead-center on a pixel -- the most favorable
                     # sampling there is, and not what a real survey delivers. See
                     # subpixel_phase and docs/subpixel_phase.md.
+                    synth_sum = np.sum(smooth_data, dtype=np.float64)
                     if ov > 1:
                         frac_x, frac_y = subpixel_phase(seed, _lens_id_from_pickle(pickle_path, band))
-                        smooth_data = bin_to_native(smooth_data, ov, frac_x, frac_y)
+                        smooth_data = bin_to_native(smooth_data, ov, frac_x, frac_y, edge_pad=EDGE_PAD)
 
-                    # convert the units
-                    synth_sum = np.sum(smooth_data, dtype=np.float64)
+                    # convert the units, with the sum from before the shift, which can move light
+                    # across the tile's edges
                     maggies = synth.get_maggies()
                     total_electrons = maggies * abflux * exptime
                     lens_electrons = (smooth_data / synth_sum) * total_electrons
@@ -1170,7 +1183,8 @@ def process_batch_l2(task):
         #    add Poisson noise
         if usecrds:
             counts = _apply_relative_qe(counts, *_crds_qe_inputs(meta))
-        realized = rng_np.poisson(counts).astype(np.int32)
+        # the sub-pixel shift can ring very slightly below zero
+        realized = rng_np.poisson(np.clip(counts, 0, None)).astype(np.int32)
         extra_counts = galsim.ImageI(realized)
 
         # 3. the romanisim metadata for this SCA was built at the top of the batch
@@ -1277,6 +1291,9 @@ def process_batch_l3(task):
                         f'{tile_size} x oversample {ov} derived from config fov_arcsec'
                     )
                     total_electrons = synth.get_maggies() * abflux * exptime
+                    # from before the shifts, which can move light across the tile's edges
+                    synth_sum = np.sum(smooth, dtype=np.float64)
+                    assert synth_sum > 0, f'non-positive sum {synth_sum} for {batch_pickles[start_idx + offset]}'
 
                     for d in range(n_dithers):
                         src_pix = wcses[d].toImage(sky)
@@ -1287,12 +1304,8 @@ def process_batch_l3(task):
                         # sub-pixel pattern away (docs/l3_dither_registration.md); carry the
                         # residual into the binning phase instead, which is what the
                         # detector actually sees.
-                        native = bin_to_native(smooth, ov, src_pix.x - ix, src_pix.y - iy)
-                        # Fourier shift preserves the sum exactly and binning is a block sum,
-                        # so every dither ends up with the same total before normalization.
-                        tile_sum = np.sum(native, dtype=np.float64)
-                        assert tile_sum > 0, f'non-positive tile sum {tile_sum} for dither {d}'
-                        placements[d].append(((native / tile_sum) * total_electrons, ix, iy))
+                        native = bin_to_native(smooth, ov, src_pix.x - ix, src_pix.y - iy, edge_pad=EDGE_PAD)
+                        placements[d].append(((native / synth_sum) * total_electrons, ix, iy))
 
         os.makedirs(batch_dir, exist_ok=True)
 
